@@ -137,13 +137,20 @@ def main():
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
-    base_model = AutoModelForCausalLM.from_pretrained(
-        args.copilot_model,
-        dtype=torch.bfloat16,
-        device_map="auto",
-        attn_implementation="sdpa",
-        trust_remote_code=True,
-    )
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    load_kwargs = {
+        "dtype": torch.bfloat16 if device.type == "cuda" else torch.float32,
+        "attn_implementation": "sdpa",
+        "trust_remote_code": True,
+    }
+    if device.type == "cuda" and torch.cuda.device_count() > 1:
+        load_kwargs["device_map"] = "auto"
+    else:
+        load_kwargs["low_cpu_mem_usage"] = False
+
+    base_model = AutoModelForCausalLM.from_pretrained(args.copilot_model, **load_kwargs)
+    if "device_map" not in load_kwargs:
+        base_model = base_model.to(device)
     if args.resume_from:
         model = PeftModel.from_pretrained(base_model, args.resume_from, is_trainable=True)
     else:

@@ -181,13 +181,22 @@ class FrozenRerankPlayer:
                 self.tokenizer.pad_token = self.tokenizer.eos_token
             self.tokenizer.padding_side = "left"
 
+            device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+            load_kwargs = {
+                "dtype": torch.bfloat16 if device.type == "cuda" else torch.float32,
+                "attn_implementation": "sdpa",
+                "trust_remote_code": True,
+            }
+            if device_map != "auto" or (device.type == "cuda" and torch.cuda.device_count() > 1):
+                load_kwargs["device_map"] = device_map
+            else:
+                load_kwargs["low_cpu_mem_usage"] = False
+
             self.model = AutoModelForCausalLM.from_pretrained(
-                model_name_or_path,
-                dtype=torch.bfloat16,
-                device_map=device_map,
-                attn_implementation="sdpa",
-                trust_remote_code=True,
+                model_name_or_path, **load_kwargs
             )
+            if "device_map" not in load_kwargs:
+                self.model = self.model.to(device)
             self.model.eval()
             self.model.config.use_cache = True
         elif self.backend == "vllm":

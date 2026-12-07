@@ -188,12 +188,19 @@ def main():
 
     hash_dict, prefix_index = trie.build_response_hash_dict(tokenizer, model_name=args.ckpt_path)
 
-    model = AutoModelForCausalLM.from_pretrained(
-        args.ckpt_path,
-        dtype=torch.bfloat16,
-        device_map="auto",
-        trust_remote_code=True,
-    )
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    load_kwargs = {
+        "dtype": torch.bfloat16 if device.type == "cuda" else torch.float32,
+        "trust_remote_code": True,
+    }
+    if device.type == "cuda" and torch.cuda.device_count() > 1:
+        load_kwargs["device_map"] = "auto"
+    else:
+        load_kwargs["low_cpu_mem_usage"] = False
+
+    model = AutoModelForCausalLM.from_pretrained(args.ckpt_path, **load_kwargs)
+    if "device_map" not in load_kwargs:
+        model = model.to(device)
     model.eval()
     model.config.pad_token_id = tokenizer.eos_token_id
     model.config.eos_token_id = tokenizer.eos_token_id
