@@ -141,6 +141,38 @@ def parse_ranked_indices(
     return picked
 
 
+def rrf_fuse_rankings(
+    orig_cands: Sequence[str],
+    llm_full_sids: Sequence[str],
+    top_k: int = 10,
+    llm_weight: float = 0.85,
+    rrf_k0: float = 10.0,
+) -> list[str]:
+    """
+    倒数秩融合 (Reciprocal Rank Fusion, RRF)：
+    结合上游生成式召回的精细协同排位 r_ret 与下游冻结 LLM 的语义重排位 r_llm：
+      Score(s) = 1 / (k0 + r_ret) + llm_weight * (1 / (k0 + r_llm))
+    既保护头部高置信协同候选不被盲目打乱降权，又允许 LLM+记忆高置信选中的中后段候选冲进 Top-10。
+    """
+    limit = min(top_k, len(orig_cands))
+    if limit <= 0:
+        return []
+
+    ret_rank = {sid: r for r, sid in enumerate(orig_cands, start=1)}
+    llm_rank = {sid: r for r, sid in enumerate(llm_full_sids, start=1)}
+    big_rank = len(orig_cands) + 10
+
+    scored = []
+    for sid in orig_cands:
+        r_ret = ret_rank.get(sid, big_rank)
+        r_llm = llm_rank.get(sid, big_rank)
+        score = (1.0 / (rrf_k0 + r_ret)) + llm_weight * (1.0 / (rrf_k0 + r_llm))
+        scored.append((-score, r_llm, r_ret, sid))
+
+    scored.sort()
+    return [sid for _, _, _, sid in scored[:limit]]
+
+
 class FrozenRerankPlayer:
     """原生零 SFT 冻结通用大模型重排器（支持本地 HF 批量推理或远程 vLLM Chat 服务）。"""
 
@@ -156,9 +188,14 @@ class FrozenRerankPlayer:
         device_map: str = "auto",
         recall_prior: str = "tiered",
         rerank_pool_size: int = 30,
+        fusion_mode: str = "rrf",
+        rrf_llm_weight: float = 0.85,
+        rrf_k0: float = 10.0,
     ):
         if recall_prior not in ("tiered", "none"):
             raise ValueError(f"Unsupported recall_prior: {recall_prior} (expected 'tiered' or 'none')")
+        if fusion_mode not in ("rrf", "llm_only"):
+            raise ValueError(f"Unsupported fusion_mode: {fusion_mode} (expected 'rrf' or 'llm_only')")
         self.model_name = model_name_or_path
         self.backend = backend
         self.vllm_url = vllm_url or os.environ.get(
@@ -170,6 +207,9 @@ class FrozenRerankPlayer:
         self.max_workers = max_workers
         self.recall_prior = recall_prior
         self.rerank_pool_size = rerank_pool_size
+        self.fusion_mode = fusion_mode
+        self.rrf_llm_weight = rrf_llm_weight
+        self.rrf_k0 = rrf_k0
 
         if self.backend == "hf":
             from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -284,14 +324,14 @@ class FrozenRerankPlayer:
                 else raw_cands
             )
             if not cands:
-                prepared.append(([], []))
+                prepared.append(([], [], []))
                 messages_list.append(None)
                 continue
             shuffled, fallback = shuffle_candidates_deterministically(
                 cands, req["user_id"], req["turn_idx"]
             )
             tiers = build_shuffled_recall_tiers(fallback) if self.recall_prior == "tiered" else None
-            prepared.append((shuffled, fallback))
+            prepared.append((cands, shuffled, fallback))
             messages_list.append(
                 build_rerank_messages(
                     req["recent_sids"],
@@ -314,15 +354,27 @@ class FrozenRerankPlayer:
 
         text_by_idx = {idx: txt for idx, txt in zip(valid_indices, raw_texts)}
         results: list[list[str]] = []
-        for i, (shuffled, fallback) in enumerate(prepared):
+        for i, (orig_cands, shuffled, fallback) in enumerate(prepared):
             if not shuffled:
                 results.append([])
                 continue
-            ranked_1based = parse_ranked_indices(
+            ranked_all_1based = parse_ranked_indices(
                 text_by_idx[i],
                 num_candidates=len(shuffled),
-                top_k=top_k,
+                top_k=len(shuffled),
                 fallback_order=fallback,
             )
-            results.append([shuffled[idx - 1] for idx in ranked_1based])
+            llm_full_sids = [shuffled[idx - 1] for idx in ranked_all_1based]
+            if self.fusion_mode == "rrf":
+                results.append(
+                    rrf_fuse_rankings(
+                        orig_cands,
+                        llm_full_sids,
+                        top_k=top_k,
+                        llm_weight=self.rrf_llm_weight,
+                        rrf_k0=self.rrf_k0,
+                    )
+                )
+            else:
+                results.append(llm_full_sids[:top_k])
         return results

@@ -7,8 +7,8 @@ Your job across turns is to maintain an evolving 3-tier memory (<cheatsheet>) us
 1. **REASONING**: Analyze why the previous reranking succeeded or missed, and whether the user's interest is continuing or shifting (e.g., category transition, brand loyalty, price tier, consumables stocked up -> accessories/tools).
 2. **KNOWLEDGE MAINTENANCE**: Maintain concise hypotheses with statuses [Hypothesis | Verified | Confirmed] and turn/observation counts. Explicitly preserve verified patterns from the previous cheatsheet or revise contradicted ones.
 3. **FINAL STRATEGY PROMPT**: This is the ONLY section passed to the frozen reranker for the NEXT turn.
-   - Output `None` whenever the user's next intent is uncertain, noisy, or switching unpredictably. Abstaining safely is better than misleading the reranker.
-   - Otherwise, write 1-2 concise, actionable natural-language sentences (under 400 characters) telling the reranker which attributes, categories, brands, or use-cases to prioritize or downrank.
+   - **SELECTIVE ABSTENTION (CRITICAL)**: In sequential shopping, many clicks are one-off restocks or abrupt category shifts where forcing extra advice hurts reranking. Output `None` whenever recent clicks lack a clear, consistent multi-item trend or when your previous hypothesis just missed.
+   - Only intervene when you see a high-confidence recurring signal (e.g., strong brand loyalty, specific tool/equipment ecosystem, or direct accessory complement). When intervening, write 1-2 crisp natural-language sentences (under 350 characters) telling the reranker which specific attributes, brands, or categories to boost or avoid.
    - NEVER output Semantic ID tokens like <a_12> or raw item IDs inside <final_strategy_prompt>.
 
 Always wrap your entire response in this exact XML structure:

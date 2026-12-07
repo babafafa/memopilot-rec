@@ -24,6 +24,7 @@ from env.rerank_player import (
     build_shuffled_recall_tiers,
     format_recall_tier,
     parse_ranked_indices,
+    rrf_fuse_rankings,
     shuffle_candidates_deterministically,
 )
 from eval.eval_recpilot import eval_retriever_only, eval_static_rerank, summarize_active_diag
@@ -310,13 +311,14 @@ def test_recall_prior_tiers_and_pool_size_and_eval_helpers(monkeypatch):
 
     monkeypatch.setattr("env.rerank_player.requests.post", _fake_post)
 
-    # Test pool truncation (rerank_pool_size=8 out of 20) + tiered prior
+    # Test pool truncation (rerank_pool_size=8 out of 20) + tiered prior + llm_only vs rrf
     player = FrozenRerankPlayer(
         "Qwen/Qwen2.5-3B-Instruct",
         backend="vllm",
         vllm_url="http://mock",
         recall_prior="tiered",
         rerank_pool_size=8,
+        fusion_mode="llm_only",
     )
     shuf_8, _ = shuffle_candidates_deterministically(cands[:8], "user_42", 0)
     out = player.rerank_batch(
@@ -337,6 +339,12 @@ def test_recall_prior_tiers_and_pool_size_and_eval_helpers(monkeypatch):
     assert all(item in cands[:8] for item in out[0])
     assert "[Candidate Products (1 to 8)]:" in captured_payloads[-1]["messages"][1]["content"]
     assert "[CF-Prior: High]" in captured_payloads[-1]["messages"][1]["content"]
+
+    # Test RRF rescues mid-tail LLM #1 pick (e.g. s18) into Top-10 while keeping s1 near the top
+    llm_order = ["s18"] + [s for s in cands if s != "s18"]
+    fused = rrf_fuse_rankings(cands, llm_order, top_k=10, llm_weight=0.85, rrf_k0=10.0)
+    assert "s1" in fused[:2]
+    assert "s18" in fused[:10]
 
     # Test eval_retriever_only & eval_static_rerank unified AvgLen tracking
     sample_eps = [

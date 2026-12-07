@@ -13,6 +13,7 @@ from transformers import AutoModelForCausalLM, AutoTokenizer, get_cosine_schedul
 from env.copilot_utils import generate_copilot_chunks
 from env.memory_template import build_memory_messages
 from env.metrics_and_parser import (
+    STRATEGY_TAG_RE,
     compute_discounted_returns_and_advantages,
     compute_ranking_metrics,
     extract_strategy_prompt,
@@ -98,6 +99,21 @@ def main():
         type=int,
         default=30,
         help="送入冻结重排器的候选池大小 M (从离线缓存候选中截取前 M 个)",
+    )
+    parser.add_argument(
+        "--fusion_mode",
+        type=str,
+        default="rrf",
+        choices=["rrf", "llm_only"],
+        help="重排输出模式: rrf (协同-语义倒数秩融合) 或 llm_only (纯 LLM 顺序)",
+    )
+    parser.add_argument("--rrf_llm_weight", type=float, default=0.85)
+    parser.add_argument("--rrf_k0", type=float, default=10.0)
+    parser.add_argument(
+        "--explore_none_prob",
+        type=float,
+        default=0.5,
+        help="组内未自然采样到 None 弃权时，将末条轨迹设为反事实 None 锚点的探索概率 (0.0 关闭)",
     )
     parser.add_argument("--output_dir", type=str, default="outputs/recpilot_lora")
     parser.add_argument("--resume_from", type=str, default="")
@@ -203,6 +219,9 @@ def main():
         batch_size=args.player_batch_size,
         recall_prior=args.recall_prior,
         rerank_pool_size=args.rerank_pool_size,
+        fusion_mode=args.fusion_mode,
+        rrf_llm_weight=args.rrf_llm_weight,
+        rrf_k0=args.rrf_k0,
     )
 
     optimizer = torch.optim.AdamW(
@@ -222,7 +241,8 @@ def main():
         f"Starting 3-Tier MemoPilot-Rec GRPO | steps={args.total_steps} | "
         f"users={args.users_per_step} x G={args.group_size} | gamma={args.gamma} | "
         f"norm_std={args.norm_std} | backend={args.player_backend} | "
-        f"prior={args.recall_prior} | pool={args.rerank_pool_size}",
+        f"prior={args.recall_prior} | pool={args.rerank_pool_size} | "
+        f"fusion={args.fusion_mode}(w={args.rrf_llm_weight}) | explore_none={args.explore_none_prob}",
         flush=True,
     )
 
@@ -307,7 +327,7 @@ def main():
                 for u in range(U)
             ]
 
-            # 2) 解析 Copilot 输出，批量重排所有合法且非 None 的主动策略轨迹
+            # 2) 解析 Copilot 输出（支持反事实 None 弃权锚点探索），批量重排所有主动策略轨迹
             parsed_grid = []
             active_keys: list[tuple[int, int]] = []
             active_requests: list[dict] = []
@@ -318,6 +338,32 @@ def main():
                     p_ids, c_ids, mem_text = gen_results[u * G + g]
                     guide, valid = extract_strategy_prompt(mem_text)
                     row.append((p_ids, c_ids, mem_text, guide, valid))
+
+                has_none = any(v and gd == "None" for (_, _, _, gd, v) in row)
+                if (
+                    not has_none
+                    and G >= 2
+                    and args.explore_none_prob > 0.0
+                    and random.random() < args.explore_none_prob
+                ):
+                    for rev_g in range(G - 1, -1, -1):
+                        p_ids_g, _, mem_text_g, _, valid_g = row[rev_g]
+                        if valid_g:
+                            mem_none = STRATEGY_TAG_RE.sub(
+                                "<final_strategy_prompt>\nNone\n</final_strategy_prompt>",
+                                mem_text_g,
+                                count=1,
+                            )
+                            guide_n, valid_n = extract_strategy_prompt(mem_none)
+                            if valid_n and guide_n == "None":
+                                c_ids_n = tokenizer.encode(mem_none, add_special_tokens=False)
+                                if tokenizer.eos_token_id is not None:
+                                    c_ids_n = c_ids_n + [tokenizer.eos_token_id]
+                                row[rev_g] = (p_ids_g, c_ids_n, mem_none, "None", True)
+                            break
+
+                for g in range(G):
+                    _, _, _, guide, valid = row[g]
                     if valid and guide != "None":
                         active_keys.append((u, g))
                         active_requests.append(

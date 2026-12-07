@@ -82,6 +82,7 @@ def eval_static_rerank(
             )
             meta_refs.append((u_idx, turn["turn"], turn["target_sid"]))
 
+    print(f"[{name}] Reranking {len(requests_data)} turns...", flush=True)
     ranked_list = player.rerank_batch(requests_data, sid2meta, top_k=10)
     per_turn: dict[int, list[dict[str, float]]] = defaultdict(list)
     cache: dict[tuple[int, int], tuple[list[str], dict[str, float]]] = {}
@@ -345,6 +346,15 @@ def main():
         help="送入冻结重排器的候选池大小 M",
     )
     parser.add_argument(
+        "--fusion_mode",
+        type=str,
+        default="rrf",
+        choices=["rrf", "llm_only"],
+        help="重排输出模式: rrf (协同-语义倒数秩融合) 或 llm_only (纯 LLM 顺序)",
+    )
+    parser.add_argument("--rrf_llm_weight", type=float, default=0.85)
+    parser.add_argument("--rrf_k0", type=float, default=10.0)
+    parser.add_argument(
         "--full_hist_max_items",
         type=int,
         default=0,
@@ -373,6 +383,9 @@ def main():
         batch_size=args.batch_size,
         recall_prior=args.recall_prior,
         rerank_pool_size=args.rerank_pool_size,
+        fusion_mode=args.fusion_mode,
+        rrf_llm_weight=args.rrf_llm_weight,
+        rrf_k0=args.rrf_k0,
     )
 
     fh_cap = args.full_hist_max_items if args.full_hist_max_items > 0 else None
