@@ -117,6 +117,11 @@ def main():
     parser.add_argument("--max_new_tokens", type=int, default=420)
     parser.add_argument("--gen_batch_size", type=int, default=16)
     parser.add_argument("--train_batch_size", type=int, default=4)
+    parser.add_argument(
+        "--filter_hit_only",
+        action="store_true",
+        help="训练采样时过滤掉所有评测轮均未召回目标的无效 Episode（评测集不变），显著提升有效 GRPO 梯度占比",
+    )
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
 
@@ -130,6 +135,21 @@ def main():
         json.loads(line)
         for line in (data_dir / "train_episodes_cands.jsonl").open("r", encoding="utf-8")
     ]
+    if args.filter_hit_only:
+        raw_cnt = len(train_eps)
+        pool_k = args.rerank_pool_size if args.rerank_pool_size > 0 else None
+        train_eps = [
+            ep
+            for ep in train_eps
+            if any(
+                turn["target_sid"] in (turn["candidates"][:pool_k] if pool_k else turn["candidates"])
+                for turn in ep["turns"][1:]
+            )
+        ]
+        print(
+            f"[Filter] Kept {len(train_eps)}/{raw_cnt} train episodes with >=1 target hit in pool={args.rerank_pool_size}",
+            flush=True,
+        )
     random.shuffle(train_eps)
 
     # 1. 加载可训练 Copilot (3-Tier Memory 模型)
@@ -202,7 +222,8 @@ def main():
         f"Starting 3-Tier MemoPilot-Rec GRPO | steps={args.total_steps} | "
         f"users={args.users_per_step} x G={args.group_size} | gamma={args.gamma} | "
         f"norm_std={args.norm_std} | backend={args.player_backend} | "
-        f"prior={args.recall_prior} | pool={args.rerank_pool_size}"
+        f"prior={args.recall_prior} | pool={args.rerank_pool_size}",
+        flush=True,
     )
 
     for step in range(1, args.total_steps + 1):
