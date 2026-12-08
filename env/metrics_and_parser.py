@@ -78,6 +78,7 @@ def compute_discounted_returns_and_advantages(
     turn_records: list[list[list[dict]]],
     gamma: float = 0.0,
     norm_std: bool = False,
+    min_std: float = 1e-6,
 ) -> tuple[list[dict], int, list[float]]:
     """
     沿每条 (u, g) 多轮轨迹反向计算回报（gamma=0.0 对应 MemoPilot 原论文 One-step Proxy），
@@ -108,7 +109,7 @@ def compute_discounted_returns_and_advantages(
             mean_r = sum(group_rets) / group_size
             var_r = sum((r - mean_r) ** 2 for r in group_rets) / group_size
             std_r = math.sqrt(var_r)
-            if std_r < 1e-6:
+            if std_r < min_std:
                 continue
 
             active_groups += 1

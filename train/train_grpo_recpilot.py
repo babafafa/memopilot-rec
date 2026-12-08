@@ -435,8 +435,11 @@ def main():
                 cur_turn_records.append(user_records)
             turn_records.append(cur_turn_records)
 
+        # Popoviciu 上界: 若组内排名完全无变化、仅相差 action_cost，则 std <= 0.5 * action_cost；
+        # 设 min_std = max(1e-6, action_cost * 0.8) 精确剔除无真实 NDCG 变化的平局组，防止模型坍缩为全 None
+        min_std_thresh = max(1e-6, args.action_cost * 0.8)
         train_samples, active_groups, step_returns = compute_discounted_returns_and_advantages(
-            turn_records, gamma=args.gamma, norm_std=args.norm_std
+            turn_records, gamma=args.gamma, norm_std=args.norm_std, min_std=min_std_thresh
         )
 
         t_rollout = time.time() - t_rollout_start
