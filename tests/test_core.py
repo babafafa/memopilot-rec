@@ -16,6 +16,7 @@ from env.metrics_and_parser import (
     compute_discounted_returns_and_advantages,
     compute_ranking_metrics,
     extract_strategy_prompt,
+    has_verified_knowledge,
 )
 from env.rerank_player import (
     FrozenRerankPlayer,
@@ -183,6 +184,26 @@ def test_extract_strategy_prompt_validation():
     too_long = f"<cheatsheet><final_strategy_prompt>{'x' * 501}</final_strategy_prompt></cheatsheet>"
     _, valid_len = extract_strategy_prompt(too_long, max_chars=500)
     assert valid_len is False
+
+    kb_unverified = (
+        "<cheatsheet><knowledge_base><item id='1'><pattern>p</pattern>"
+        "<status>Hypothesis</status><evidence>Ref: T1. Obs: 1, Succ: 0</evidence></item></knowledge_base>"
+        "<final_strategy_prompt>Boost Acme</final_strategy_prompt></cheatsheet>"
+    )
+    assert has_verified_knowledge(kb_unverified) is False
+
+    kb_placeholder = (
+        "<cheatsheet><knowledge_base><status>Hypothesis|Verified|Confirmed</status></knowledge_base>"
+        "<final_strategy_prompt>Boost Acme</final_strategy_prompt></cheatsheet>"
+    )
+    assert has_verified_knowledge(kb_placeholder) is False
+
+    kb_verified = (
+        "<cheatsheet><knowledge_base><item id='1'><pattern>p</pattern>"
+        "<status>Verified</status><evidence>Ref: T1,T2. Obs: 2, Succ: 1</evidence></item></knowledge_base>"
+        "<final_strategy_prompt>Boost Acme</final_strategy_prompt></cheatsheet>"
+    )
+    assert has_verified_knowledge(kb_verified) is True
 
 
 def test_compute_ranking_metrics_and_advantages():

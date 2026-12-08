@@ -7,7 +7,33 @@ CHEATSHEET_RE = re.compile(r"<cheatsheet>.*?</cheatsheet>", re.DOTALL)
 STRATEGY_TAG_RE = re.compile(
     r"<final_strategy_prompt>\s*(.*?)\s*</final_strategy_prompt>", re.DOTALL
 )
+KB_BLOCK_RE = re.compile(r"<knowledge_base>(.*?)</knowledge_base>", re.DOTALL | re.IGNORECASE)
+KB_STATUS_RE = re.compile(r"<status>\s*(.*?)\s*</status>", re.DOTALL | re.IGNORECASE)
+KB_MULTI_OBS_RE = re.compile(r"\b(?:Obs\s*:\s*(?:[2-9]|\d{2,})|Succ\s*:\s*(?:[1-9]|\d{2,}))\b", re.IGNORECASE)
 SID_TOKEN_LEAK_RE = re.compile(r"<[a-d]_\d+>")
+
+
+def has_verified_knowledge(mem_text: str) -> bool:
+    """
+    检查 3-Tier <cheatsheet> 的 <knowledge_base> 中是否存在经过跨轮验证的规律：
+    - 至少一个条目状态升级为 Verified / Confirmed（排除原模板占位符 Hypothesis|Verified|Confirmed）；
+    - 或证据计数达到多轮观测/成功命中（Obs >= 2 或 Succ >= 1）。
+    """
+    if not mem_text:
+        return False
+    kb_match = KB_BLOCK_RE.search(mem_text)
+    if not kb_match:
+        return False
+    kb_text = kb_match.group(1)
+    for m in KB_STATUS_RE.finditer(kb_text):
+        st = m.group(1).strip().lower()
+        if "hypothesis|verified" in st:
+            continue
+        if re.search(r"\b(verified|confirmed)\b", st):
+            return True
+    if KB_MULTI_OBS_RE.search(kb_text):
+        return True
+    return False
 
 
 def extract_strategy_prompt(mem_text: str, max_chars: int = 500) -> tuple[str, bool]:

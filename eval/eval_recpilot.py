@@ -13,7 +13,11 @@ from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from env.copilot_utils import generate_copilot_chunks
 from env.memory_template import build_memory_messages, format_item_meta
-from env.metrics_and_parser import compute_ranking_metrics, extract_strategy_prompt
+from env.metrics_and_parser import (
+    compute_ranking_metrics,
+    extract_strategy_prompt,
+    has_verified_knowledge,
+)
 from env.rerank_player import FrozenRerankPlayer, build_full_history_guidance
 
 
@@ -121,6 +125,7 @@ def eval_copilot_rerank(
     max_prompt_len: int = 1536,
     max_new_tokens: int = 420,
     collect_cases: bool = False,
+    require_verified: bool = False,
 ) -> tuple[dict, dict, list[dict]]:
     copilot_model.eval()
     copilot_model.config.use_cache = True
@@ -181,6 +186,10 @@ def eval_copilot_rerank(
             for i, ep in enumerate(batch_eps):
                 _, _, mem_text = gen_out[i]
                 guide, valid = extract_strategy_prompt(mem_text)
+                # Hypothesis-Verify-Confirm 状态门控：首轮仅建假设 (t==0) 或知识库尚无已验证规律时安全弃权，仍保留记忆向后演化
+                if require_verified and valid and guide != "None":
+                    if t == 0 or not has_verified_knowledge(mem_text):
+                        guide = "None"
                 parsed.append((mem_text, guide, valid))
                 if valid and guide != "None":
                     nxt = ep["turns"][t + 1]
@@ -355,8 +364,13 @@ def main():
         choices=["rrf", "llm_only"],
         help="重排输出模式: rrf (协同-语义倒数秩融合) 或 llm_only (纯 LLM 顺序)",
     )
-    parser.add_argument("--rrf_llm_weight", type=float, default=0.85)
+    parser.add_argument("--rrf_llm_weight", type=float, default=0.45)
     parser.add_argument("--rrf_k0", type=float, default=10.0)
+    parser.add_argument(
+        "--no_verify_gate",
+        action="store_true",
+        help="关闭额外输出 RecPilot (GRPO + Gate) 假设验证放行门控行",
+    )
     parser.add_argument(
         "--full_hist_max_items",
         type=int,
@@ -459,11 +473,30 @@ def main():
             no_mem_cache,
             batch_size=args.batch_size,
             collect_cases=want_cases,
+            require_verified=False,
         )
         rows.append(row_grpo)
-        diags.append(diag_grpo)
+        diags.append(diag_base if False else diag_grpo)
         if want_cases:
             all_cases = cases_grpo
+
+        if not args.no_verify_gate:
+            row_gated, diag_gated, cases_gated = eval_copilot_rerank(
+                "RecPilot (GRPO + Gate)",
+                lora_model,
+                tokenizer,
+                player,
+                test_eps,
+                sid2meta,
+                no_mem_cache,
+                batch_size=args.batch_size,
+                collect_cases=want_cases,
+                require_verified=True,
+            )
+            rows.append(row_gated)
+            diags.append(diag_gated)
+            if want_cases:
+                all_cases = cases_gated
 
     print_table(rows, turn_ids)
     diag_summaries = []
