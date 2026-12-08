@@ -2,7 +2,10 @@
 import argparse
 from collections import defaultdict
 import json
+import os
 from pathlib import Path
+
+os.environ.setdefault("USE_HUB_KERNELS", "OFF")
 
 import torch
 from tqdm import tqdm

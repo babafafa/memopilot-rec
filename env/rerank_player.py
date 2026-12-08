@@ -5,6 +5,8 @@ import random
 import re
 from typing import Sequence
 
+os.environ.setdefault("USE_HUB_KERNELS", "OFF")
+
 import requests
 import torch
 

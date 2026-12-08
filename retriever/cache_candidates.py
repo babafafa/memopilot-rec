@@ -1,7 +1,10 @@
 # retriever/cache_candidates.py
 import argparse
 import json
+import os
 from pathlib import Path
+
+os.environ.setdefault("USE_HUB_KERNELS", "OFF")
 
 import torch
 from tqdm import tqdm

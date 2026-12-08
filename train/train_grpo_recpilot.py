@@ -1,9 +1,12 @@
 # train/train_grpo_recpilot.py
 import argparse
 import json
+import os
 from pathlib import Path
 import random
 import time
+
+os.environ.setdefault("USE_HUB_KERNELS", "OFF")
 
 from peft import LoraConfig, PeftModel, get_peft_model
 import torch
